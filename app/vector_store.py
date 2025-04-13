@@ -1,7 +1,7 @@
 from nano_vectordb import NanoVectorDB
 
 
-class NanoVectorStorage:
+class NanoVectorStore:
     def __init__(self, storage_file, dimensions):
         self.storage_file = storage_file
         self.dimensions = dimensions
