@@ -27,6 +27,7 @@ def test_dotenv_loaded_before_reading_models(tmp_path: Path, monkeypatch):
 
     settings = Settings.load(env_file=env_file)
     assert settings.llm_synthesis.model == "custom-model-from-dotenv"
+    assert "reasoning_effort" not in settings.llm_synthesis.extra_params
     assert settings.embedding.model == "custom-embed-from-dotenv"
 
 
@@ -53,7 +54,7 @@ model = "gpt-5-nano"
 
 [llm_synthesis]
 provider = "anthropic"
-model = "claude-haiku-5-5"
+model = "claude-haiku-4-5"
 
 [embedding]
 provider = "google"
@@ -67,8 +68,10 @@ dimensions = 768
     assert settings.docs_dir == Path("custom_docs")
     assert settings.llm_fast.provider == "openai_compat"
     assert settings.llm_fast.model == "gpt-5-nano"
+    assert settings.llm_fast.extra_params.get("reasoning_effort") == "minimal"
     assert settings.llm_synthesis.provider == "anthropic"
-    assert settings.llm_synthesis.model == "claude-haiku-5-5"
+    assert settings.llm_synthesis.model == "claude-haiku-4-5"
+    assert "reasoning_effort" not in settings.llm_synthesis.extra_params
     assert settings.embedding.provider == "google"
     assert settings.embedding.dimensions == 768
 

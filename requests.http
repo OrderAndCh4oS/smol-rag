@@ -40,7 +40,7 @@ POST http://localhost:8000/query
 Content-Type: application/json
 
 {
-  "text": "How are entities related to document chunking?",
+  "text": "How does contribution-based rematerialization keep Knowledge Graph entities accurate on delete?",
   "query_type": "local_kg"
 }
 
@@ -49,7 +49,7 @@ POST http://localhost:8000/query
 Content-Type: application/json
 
 {
-  "text": "How do the ingestion pipeline, vector search, and knowledge graph connect?",
+  "text": "How do the ingestion pipeline, SQLite FTS5/vector storage, and Knowledge Graph connect?",
   "query_type": "hybrid_kg"
 }
 
