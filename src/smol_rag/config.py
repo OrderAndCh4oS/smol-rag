@@ -207,11 +207,26 @@ class Settings(BaseModel):
             if llm_provider:
                 complex_cfg.setdefault("provider", llm_provider)
 
-        # Preserve cost-effective reasoning_effort defaults when role blocks are partially overridden via env/TOML.
-        if "llm_fast" in data and isinstance(data["llm_fast"], dict):
-            _setdefault_dict(data["llm_fast"], "extra_params").setdefault("reasoning_effort", "minimal")
-        if "llm_synthesis" in data and isinstance(data["llm_synthesis"], dict):
-            _setdefault_dict(data["llm_synthesis"], "extra_params").setdefault("reasoning_effort", "low")
+        # Preserve cost-effective reasoning_effort defaults only for OpenAI reasoning models
+        # when role blocks are partially overridden via env/TOML (never leak into Anthropic/Google).
+        for role_key, default_effort in (("llm_fast", "minimal"), ("llm_synthesis", "low")):
+            role_cfg = data.get(role_key)
+            if not isinstance(role_cfg, dict):
+                continue
+            provider = str(role_cfg.get("provider", "openai_compat"))
+            model_name = str(
+                role_cfg.get(
+                    "model",
+                    "gpt-5-nano" if role_key == "llm_fast" else "gpt-5-mini",
+                )
+            ).lower()
+            if provider == "openai_compat" and (
+                model_name.startswith("gpt-5")
+                or model_name.startswith("o1")
+                or model_name.startswith("o3")
+                or model_name.startswith("o4")
+            ):
+                _setdefault_dict(role_cfg, "extra_params").setdefault("reasoning_effort", default_effort)
 
         if emb_provider := os.getenv("SMOL_RAG_EMBEDDING_PROVIDER"):
             _setdefault_dict(data, "embedding")["provider"] = emb_provider

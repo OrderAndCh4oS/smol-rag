@@ -1,5 +1,6 @@
 # Example model-agnostic SmolRAG v2 configuration
 # Usage: smol-rag --config smol_rag.toml ingest
+# Or set SMOL_RAG_CONFIG=smol_rag.toml for `smol-rag serve` / uvicorn.
 
 docs_dir = "examples/docs"
 
@@ -8,21 +9,23 @@ db_path = "data/smol_rag.db"
 max_cache_entries = 10000
 log_level = "INFO"
 
-# Fast model: query routing, optional summaries, selective KG extraction
+# Fast model: query routing, optional contextual summaries, selective KG extraction
 [llm_fast]
 provider = "openai_compat"   # openai_compat | anthropic | google
 model = "gpt-5-nano"
 # base_url = "http://localhost:11434/v1"  # e.g. Ollama / vLLM / OpenRouter
+[llm_fast.extra_params]
+reasoning_effort = "minimal"
 
-# Default answer synthesis model
+# Default answer synthesis model (mix & match any supported provider freely)
 [llm_synthesis]
-provider = "anthropic"       # Mix & match providers freely!
-model = "claude-haiku-5-5"
+provider = "anthropic"       # openai_compat | anthropic | google
+model = "claude-haiku-4-5"
 
 # Optional escalation model for complex multi-hop / cross-spec queries
 [llm_complex]
 provider = "anthropic"
-model = "claude-sonnet-5-5"
+model = "claude-sonnet-4-5"
 
 [embedding]
 provider = "openai_compat"   # openai_compat | google

@@ -75,7 +75,7 @@ def test_cast_code_splitter_preserves_imports_and_class_header_on_long_python_co
 def test_example_markdown_corpus_chunk_quality():
     docs_dir = Path("examples/docs")
     md_files = sorted(docs_dir.glob("*.md"))
-    assert len(md_files) >= 13
+    assert len(md_files) >= 8
 
     import re
 
@@ -86,8 +86,8 @@ def test_example_markdown_corpus_chunk_quality():
         # No broken v1-style glued headings like "# Title## Overview".
         for p in parsed.parents:
             assert not re.search(r"[A-Za-z0-9.]#{2,6}\s+[A-Z]", p.content)
-    # v1 created 1,001 tiny fragments; v2 should produce a sane, cohesive section count!
-    assert 40 <= total_parents <= 300
+    # Cohesive parent section count across the v2 example corpus (no tiny heading fragments).
+    assert 20 <= total_parents <= 150
 
 
 def test_openapi_deterministic_graph_handles_refs_cycles_and_security_inheritance():
@@ -147,8 +147,8 @@ async def test_markdown_openapi_crosslinking(tmp_path: Path):
     assert spec is not None
     p_api = parse_openapi_document("billing-openapi.yaml", spec_raw, spec, cfg)
 
-    md_raw = Path("examples/docs/14-billing-api-guide.md").read_text(encoding="utf-8")
-    p_md = parse_markdown_document("14-billing-api-guide.md", md_raw, cfg)
+    md_raw = Path("examples/docs/08-billing-api-guide.md").read_text(encoding="utf-8")
+    p_md = parse_markdown_document("08-billing-api-guide.md", md_raw, cfg)
 
     await store.upsert_document(p_api.document, p_api.parents, p_api.children, {}, p_api.node_contributions, p_api.edge_contributions)
     await store.upsert_document(p_md.document, p_md.parents, p_md.children, {}, p_md.node_contributions, p_md.edge_contributions)

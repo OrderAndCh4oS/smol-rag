@@ -60,7 +60,7 @@ async def test_openapi_hydration_and_crosslinked_markdown_retrieval(tmp_path: Pa
     docs_dir = tmp_path / "api_docs"
     docs_dir.mkdir()
     shutil.copy("examples/docs/billing-openapi.yaml", docs_dir / "billing-openapi.yaml")
-    shutil.copy("examples/docs/14-billing-api-guide.md", docs_dir / "14-billing-api-guide.md")
+    shutil.copy("examples/docs/08-billing-api-guide.md", docs_dir / "08-billing-api-guide.md")
 
     rag = make_rag(docs_dir=docs_dir, kg_extraction_mode="deterministic")
     stats = await rag.ingest()
@@ -76,7 +76,7 @@ async def test_openapi_hydration_and_crosslinked_markdown_retrieval(tmp_path: Pa
     assert "POST /v2/invoices" in res_auto.hydrated_operations
     cited_paths = {c.source_path for c in res_auto.citations}
     assert "billing-openapi.yaml" in cited_paths
-    assert "14-billing-api-guide.md" in cited_paths
+    assert "08-billing-api-guide.md" in cited_paths
 
     # Explicit openapi mode hydrates transitive schemas (LineItem, CategoryNode, RateLimitError, ErrorResponse)!
     res_api = await rag.query("What fields are required by POST /v2/invoices and RateLimitError?", mode="openapi")
