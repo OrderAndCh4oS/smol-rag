@@ -1,461 +1,118 @@
-# SmolRAG Documentation
+# SmolRAG v2 Documentation
 
-This document provides comprehensive information for users and developers working with the SmolRAG project.
+## Architecture Overview
 
-## Table of Contents
+SmolRAG v2 separates ingestion, storage, provider orchestration, and retrieval into clean, independently testable modules under `src/smol_rag/`:
 
-- [Installation](#installation)
-  - [Prerequisites](#prerequisites)
-  - [Standard Installation](#standard-installation)
-  - [Docker Installation](#docker-installation)
-- [Configuration](#configuration)
-  - [Environment Variables](#environment-variables)
-  - [Directory Structure](#directory-structure)
-- [Usage](#usage)
-  - [Document Ingestion](#document-ingestion)
-  - [Querying Documents](#querying-documents)
-  - [Query Types](#query-types)
-- [API Reference](#api-reference)
-  - [Endpoints](#endpoints)
-  - [Request/Response Format](#requestresponse-format)
-  - [Example Requests](#example-requests)
-- [Architecture](#architecture)
-  - [System Components](#system-components)
-  - [Data Flow](#data-flow)
-- [Testing](#testing)
-  - [Running Tests](#running-tests)
-  - [Creating Tests](#creating-tests)
-- [Development](#development)
-  - [Code Organization](#code-organization)
-  - [Debugging Tips](#debugging-tips)
-- [Contributing](#contributing)
-- [License](#license)
+```text
+src/smol_rag/
+├── config.py             # .env + TOML + env-var role-based Settings
+├── models.py             # Pydantic models (Documents, Sections, Chunks, Citations, QueryResult)
+├── tokens.py             # Model-agnostic token estimator (disallowed_special=())
+├── logging.py            # Leak-free structured logging
+├── prompts.py            # Grounded RAG, keyword, and routing prompts
+├── rag.py                # Thin SmolRag facade (async context manager)
+├── providers/
+│   ├── base.py           # ChatProvider, EmbeddingProvider, RerankProvider Protocols + JSON repair
+│   ├── openai_compat.py  # AsyncOpenAI (OpenAI, Ollama, vLLM, OpenRouter, DeepSeek)
+│   ├── anthropic.py      # Async Claude Messages API + prompt caching + tool structured outputs
+│   ├── google.py         # Async Gemini generateContent + asymmetric RETRIEVAL_QUERY/DOCUMENT embeddings
+│   ├── rerank.py         # NoOpReranker, LlmReranker, HttpReranker (Voyage/Cohere/Jina/TEI)
+│   └── cache.py          # Provider+model+input_type+schema scoped cache wrappers
+├── storage/
+│   └── sqlite_store.py   # Unified WAL SQLite + FTS5 BM25 + float32 NumPy vectors + NetworkX DiGraph + LRU cache
+├── ingestion/
+│   ├── code_split.py     # cAST-style structural code splitter (Tree-sitter / Python AST / JSON-YAML / fallback)
+│   ├── markdown.py       # Markdown AST + Parent-Child + code symbol & link graph
+│   ├── openapi.py        # Deterministic OpenAPI 3.0/3.1 & Swagger 2.0 -> Typed KG + Operation Cards
+│   ├── crosslink.py      # Deterministic Markdown <-> OpenAPI cross-linking
+│   ├── extractor.py      # Optional Structured-Output LLM KG extractor + canonical entity resolution
+│   └── pipeline.py       # Async 3-way incremental sync (add / update / delete)
+├── retrieval/
+│   ├── fusion.py         # Reciprocal Rank Fusion (RRF) & normalized score blending
+│   ├── graph_search.py   # HippoRAG 2 Dual-Node PPR, PathRAG path pruning, OpenAPI $ref hydration
+│   ├── router.py         # Adaptive query router
+│   ├── context.py        # Token-budgeted context assembly
+│   └── engine.py         # Hybrid + KG + OpenAPI retrieval engine returning Citations
+├── api/main.py           # FastAPI app with lifespan, /health, /documents, /ingest, /query
+├── eval/                 # Structured-output dataset generator & multi-mode benchmark runner
+└── cli.py                # `smol-rag` CLI
+```
 
-## Installation
-
-### Prerequisites
-
-- Python 3.10 or higher
-- OpenAI API key
-- Git (for cloning the repository)
-
-### Standard Installation
-
-1. **Clone the Repository**:
-   ```bash
-   git clone https://github.com/yourusername/minimal-light-rag.git
-   cd minimal-light-rag
-   ```
-
-2. **Python Environment Setup**:
-   - Create a virtual environment:
-     ```bash
-     python -m venv .venv
-     ```
-   - Activate the virtual environment:
-     - Windows:
-       ```bash
-       .venv\Scripts\activate
-       ```
-     - macOS/Linux:
-       ```bash
-       source .venv/bin/activate
-       ```
-   - Install dependencies:
-     ```bash
-     pip install -r requirements.txt
-     ```
-
-3. **Create Required Directories**:
-   ```bash
-   mkdir -p app/data app/cache app/logs app/input_docs
-   ```
-
-4. **Configure Environment Variables**:
-   - Copy the example environment file:
-     ```bash
-     cp .env.example .env
-     ```
-   - Edit the `.env` file and add your OpenAI API key
-
-5. **Run the Application**:
-   - Start the API server:
-     ```bash
-     uvicorn api.main:app --reload
-     ```
-   - The API will be available at http://localhost:8000
-
-### Docker Installation
-
-1. **Clone the Repository**:
-   ```bash
-   git clone https://github.com/yourusername/minimal-light-rag.git
-   cd minimal-light-rag
-   ```
-
-2. **Configure Environment Variables**:
-   - Copy the example environment file:
-     ```bash
-     cp .env.example .env
-     ```
-   - Edit the `.env` file and add your OpenAI API key
-
-3. **Build and Run the Docker Container**:
-   ```bash
-   docker build -t smol-rag .
-   docker run -p 8000:8000 --env-file .env smol-rag
-   ```
-
-4. **Access the API**:
-   - The API will be available at http://localhost:8000
+---
 
 ## Configuration
 
-### Environment Variables
+SmolRAG loads `.env` first, then an optional `smol_rag.toml`, then `SMOL_RAG_*` environment overrides (plus legacy `COMPLETION_MODEL` / `EMBEDDING_MODEL` for convenience).
 
-SmolRAG requires the following environment variables:
+See [smol_rag.example.toml](smol_rag.example.toml) and [.env.example](.env.example).
 
-| Variable | Description | Required | Default |
-|----------|-------------|----------|---------|
-| `OPENAI_API_KEY` | Your OpenAI API key | Yes | None |
-| `COMPLETION_MODEL` | OpenAI model for completions | No | gpt-4.1-mini |
-| `EMBEDDING_MODEL` | OpenAI model for embeddings | No | text-embedding-3-small |
+### Extraction Modes (`ingestion.kg_extraction_mode`)
+- **`deterministic`**: Zero LLM calls during indexing. Builds the complete Markdown section/symbol/link graph, full OpenAPI typed graph, and Markdown↔OpenAPI cross-links in milliseconds.
+- **`hybrid`** *(default)*: Deterministic graphs for Markdown structure and OpenAPI specs + selective Structured-Output LLM entity/relationship extraction on substantial prose sections (never wastes LLM tokens on OpenAPI YAML/JSON).
+- **`full_llm`**: Runs LLM extraction on all non-OpenAPI parent sections.
 
-You can set these variables in a `.env` file in the project root.
+---
 
-### Directory Structure
+## Query Modes
 
-SmolRAG expects the following directory structure:
+| Mode | Retrieval Strategy | Best For |
+|---|---|---|
+| `auto` | Adaptive router picks the optimal mode and optional escalation model | General production default |
+| `vector` *(alias: `standard`)* | Hybrid Dense + SQLite FTS5 BM25 → RRF → Reranker → Parent Hydration (+ auto OpenAPI hydration if matched) | Fast localized docs & code lookups |
+| `openapi` | Tier-1 Operation/Schema discovery → Tier-2 deterministic `$ref`, `securitySchemes`, `servers`, and linked Markdown guide hydration | REST API endpoints, payloads, status codes, auth |
+| `local_kg` | Multi-keyword entity search → Dual-Node PPR → PathRAG path pruning + Parent Hydration | Specific entities, symbols, and local relationships |
+| `global_kg` | Multi-keyword edge search → blended vector+weight ranking + Parent Hydration | Architecture overviews & broad cross-doc themes |
+| `hybrid_kg` | Parallel `local_kg` + `global_kg` with full deduplication | Questions combining concrete entities and broader concepts |
+| `mix` | Parallel Hybrid Vector+BM25 + `hybrid_kg` + OpenAPI Hydration | Complex multi-hop questions spanning specs, code, and prose |
 
-```
-minimal-light-rag/
-├── app/
-│   ├── data/         # Stores vector databases, knowledge graph, and key-value stores
-│   ├── cache/        # Stores query and embedding caches
-│   ├── logs/         # Stores log files
-│   └── input_docs/   # Place documents here to be ingested by the system
-├── api/              # API implementation
-└── ...
-```
+---
 
-## Usage
+## Programmatic Sync & Snapshot Hooks
 
-### Document Ingestion
+For external orchestrators (CI pipelines, webhook workers, object-storage publishers) embedding SmolRAG as a library, `SmolRag` exposes low-level primitives alongside directory sync:
 
-To ingest documents into SmolRAG:
+- `await rag.ingest_text(content, logical_path="repo/spec", doc_type="openapi" | "markdown" | "auto")` — ingest raw content under any logical path (including extensionless paths; `doc_type="auto"` sniffs OpenAPI/Swagger content automatically).
+- `await rag.rename_document(old_path, new_path)` — move an indexed document's path in place without re-running embeddings or KG extraction.
+- `await rag.delete_document(source_path)` — remove a document and recompute any shared KG entities/edges from remaining contributions.
+- `await rag.snapshot(output_path, include_cache=False)` (or `smol-rag snapshot OUTPUT.db [--include-cache]`) — write a clean, compacted, single-file SQLite snapshot via `VACUUM INTO` safe to upload or distribute while the live WAL database serves reads.
 
-1. Place your documents in the `app/input_docs/` directory
-2. Documents can be in various formats (txt, md, etc.)
-3. Run the ingestion process:
+---
 
-```python
-import asyncio
-from app.smol_rag import SmolRag
+## REST API Reference
 
-# Initialize SmolRAG
-rag = SmolRag()
-
-# Import documents from the input_docs directory
-# This is an async method, so it needs to be awaited
-async def import_docs():
-    await rag.import_documents()
-
-# Run the async function
-asyncio.run(import_docs())
-
-# Or in an existing async context:
-# await rag.import_documents()
-```
-
-### Full Rebuild (Wipe + Rescan)
-
-Use the rebuild script when you want to reset cache/index state and fully rescan source documents:
-
+Start the server:
 ```bash
-# Recommended after cache/index behavior changes
-python rebuild_rag.py
-
-# Keep existing state and only run import
-python rebuild_rag.py --keep-existing
+smol-rag serve --host 0.0.0.0 --port 8000
+# or: uvicorn smol_rag.api.main:app --host 0.0.0.0 --port 8000
 ```
-
-### Querying Documents
-
-After ingesting documents, you can query them:
-
-```python
-import asyncio
-from app.smol_rag import SmolRag
-
-# Initialize SmolRAG
-rag = SmolRag()
-
-# Query using the default method (vector search)
-# All query methods are async and need to be awaited
-async def run_queries():
-    # Vector search query
-    result = await rag.query("What is SmolRAG?")
-    print(result)
-
-    # Query using the knowledge graph
-    kg_result = await rag.hybrid_kg_query("How does SmolRAG handle document updates?")
-    print(kg_result)
-
-# Run the async function
-asyncio.run(run_queries())
-
-# Or in an existing async context:
-# result = await rag.query("What is SmolRAG?")
-# kg_result = await rag.hybrid_kg_query("How does SmolRAG handle document updates?")
-```
-
-### Query Types
-
-SmolRAG supports multiple query types, each optimized for different use cases:
-
-1. **Vector Search Query** (`query`):
-   ```python
-   # Async method - must be awaited
-   result = await rag.query("What is SmolRAG?")
-   ```
-
-2. **Local Knowledge Graph Query** (`local_kg_query`):
-   ```python
-   # Async method - must be awaited
-   result = await rag.local_kg_query("What entities are related to document chunking?")
-   ```
-
-3. **Global Knowledge Graph Query** (`global_kg_query`):
-   ```python
-   # Async method - must be awaited
-   result = await rag.global_kg_query("How are different components connected?")
-   ```
-
-4. **Hybrid Knowledge Graph Query** (`hybrid_kg_query`):
-   ```python
-   # Async method - must be awaited
-   result = await rag.hybrid_kg_query("What is the relationship between embeddings and queries?")
-   ```
-
-5. **Mix Query** (`mix_query`):
-   ```python
-   # Async method - must be awaited
-   result = await rag.mix_query("How does SmolRAG process and retrieve information?")
-   ```
-
-## API Reference
-
-### Endpoints
-
-SmolRAG exposes a REST API with the following endpoints:
 
 | Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/query` | POST | Process a query using SmolRAG |
+|---|---|---|
+| `/health` | `GET` | Health status and SQLite index statistics |
+| `/documents` | `GET` | List all indexed documents with relative paths & types |
+| `/ingest` | `POST` | Trigger incremental synchronization of `docs_dir` |
+| `/query` | `POST` | Query with `text`, `query_type`, `include_sources`, `use_cache` |
 
-### Request/Response Format
+---
 
-**Request Format:**
-
-```json
-{
-  "text": "Your query text here",
-  "query_type": "standard"
-}
-```
-
-The `query_type` parameter can be one of:
-- `standard` (default): Uses vector search query
-- `hybrid_kg`: Uses hybrid knowledge graph query
-- `local_kg`: Uses local knowledge graph query
-- `global_kg`: Uses global knowledge graph query
-- `mix`: Uses mix query (combines vector search and knowledge graph)
-
-**Response Format:**
-
-```json
-{
-  "result": "The response text from SmolRAG"
-}
-```
-
-### Example Requests
-
-Using curl:
+## Docker
 
 ```bash
-curl -X POST http://localhost:8000/query \
-  -H "Content-Type: application/json" \
-  -d '{"text": "What is SmolRAG?", "query_type": "standard"}'
+docker build -t smol-rag:v2 .
+docker run -p 8000:8000 --env-file .env -v $(pwd)/data:/app/data smol-rag:v2
 ```
 
-Using Python requests:
+---
 
-```python
-import requests
-import json
+## Evaluation
 
-url = "http://localhost:8000/query"
-payload = {
-    "text": "What is SmolRAG?",
-    "query_type": "standard"
-}
-headers = {"Content-Type": "application/json"}
+Compare retrieval modes side-by-side on accuracy, latency, and token consumption:
 
-response = requests.post(url, data=json.dumps(payload), headers=headers)
-print(response.json())
+```bash
+smol-rag eval \
+  --dataset examples/eval/evaluation_data_set.json \
+  --modes vector,hybrid_kg,mix,auto \
+  --limit 25 \
+  --output eval_report.json
 ```
-
-## Architecture
-
-### System Components
-
-SmolRAG consists of the following main components:
-
-1. **Document Processor**: Handles document ingestion, chunking, and summarization
-2. **Vector Store**: Stores and retrieves document embeddings for semantic search
-3. **Knowledge Graph**: Stores entities and relationships extracted from documents
-4. **Query Processor**: Processes different types of queries and retrieves relevant information
-5. **LLM Interface**: Communicates with OpenAI's API for embeddings and completions
-6. **API Layer**: Exposes the functionality through a REST API
-
-### Data Flow
-
-1. **Document Ingestion**:
-   - Documents are read from the input directory
-   - Each document is split into overlapping chunks
-   - Chunks are summarized and embedded
-   - Entities and relationships are extracted and stored in the knowledge graph
-   - The entire process is fully asynchronous, with both key-value store (JsonKvStore) and vector store (NanoVectorStore) operations completely asynchronous, using async/await patterns. This optimizes performance, especially for large document collections
-
-2. **Query Processing**:
-   - User submits a query through the API
-   - Query is processed based on the specified query type
-   - Relevant information is retrieved from the vector store and/or knowledge graph
-   - Retrieved information is used to generate a response using the LLM
-
-## Testing
-
-### Running Tests
-
-1. **Evaluation Tests**:
-   - The system includes a test evaluation framework in `app/evaluation/`
-   - Run evaluation on test set:
-     ```bash
-     python app/evaluation/evaluate_test_set.py
-     ```
-   - This evaluates the system's responses against a predefined test set
-
-### Creating Tests
-
-1. **Generate Test Set**:
-   ```bash
-   python app/evaluation/generate_test_set.py
-   ```
-   - This extracts pull quotes from documents and generates queries and expected responses
-
-2. **Evaluate Test Set**:
-   ```bash
-   python app/evaluation/evaluate_test_set.py
-   ```
-   - The script generates responses, compares them against expected pull quotes, and computes an accuracy score
-
-3. **Writing Unit Tests**:
-   ```python
-   # Import required modules
-   from app.smol_rag import SmolRag
-   import unittest
-
-   class TestSmolRag(unittest.TestCase):
-       def setUp(self):
-           self.rag = SmolRag()
-
-       def test_query(self):
-           result = self.rag.query("Test query")
-           self.assertIsNotNone(result, "Query should return a response")
-
-   if __name__ == "__main__":
-       unittest.main()
-   ```
-
-## Development
-
-### Code Organization
-
-SmolRAG's codebase is organized as follows:
-
-```
-minimal-light-rag/
-├── app/
-│   ├── smol_rag.py         # Main RAG implementation
-│   ├── openai_llm.py       # OpenAI API integration
-│   ├── vector_store.py     # Vector database implementation
-│   ├── graph_store.py      # Knowledge graph implementation
-│   ├── kv_store.py         # Key-value store implementation
-│   ├── chunking.py         # Document chunking utilities
-│   ├── prompts.py          # System prompts for various operations
-│   ├── utilities.py        # General utility functions
-│   ├── logger.py           # Logging configuration
-│   ├── definitions.py      # Constants and path definitions
-│   └── evaluation/         # Evaluation framework
-├── api/
-│   └── main.py             # FastAPI implementation
-└── ...
-```
-
-### Key Classes and Methods
-
-1. **SmolRag** (`app/smol_rag.py`):
-   - `__init__()`: Initialize the RAG system
-   - `async import_documents()`: Import documents from the input directory (asynchronous)
-   - `async query()`: Vector search query (asynchronous)
-   - `async local_kg_query()`: Local knowledge graph query (asynchronous)
-   - `async global_kg_query()`: Global knowledge graph query (asynchronous)
-   - `async hybrid_kg_query()`: Hybrid knowledge graph query (asynchronous)
-   - `async mix_query()`: Mix query (combines vector search and knowledge graph) (asynchronous)
-   - `async remove_document_by_id()`: Remove a document from the system (asynchronous)
-
-2. **NanoVectorStore** (`app/vector_store.py`):
-   - Handles vector embeddings and similarity search with asynchronous operations
-   - Provides async methods for upsert, delete, query, and save operations
-
-3. **NetworkXGraphStore** (`app/graph_store.py`):
-   - Manages the knowledge graph
-
-4. **JsonKvStore** (`app/kv_store.py`):
-   - Manages key-value storage with asynchronous operations
-   - Provides async methods for add, remove, has, equal, get_all, get_by_key, and save operations
-
-5. **OpenAiLlm** (`app/openai_llm.py`):
-   - Interfaces with OpenAI's API for embeddings and completions
-
-### Debugging Tips
-
-1. **Logging**:
-   - The application uses Python's logging module
-   - Logs are stored in `app/logs/`
-   - The main log file is `main.log`
-   - Log levels can be adjusted in `app/logger.py`
-
-2. **Caching**:
-   - Query and embedding results are cached to improve performance and reduce API costs
-   - If you need a clean state, run `python rebuild_rag.py` to wipe cache/index files and rescan input docs
-   - Cache implementations are in `app/kv_store.py`
-
-3. **API Testing**:
-   - Use the `requests.http` file to test API endpoints
-   - The API exposes a single endpoint at `/query` that accepts POST requests
-   - For more complex testing, use tools like Postman or write Python scripts using the requests library
-
-4. **Common Issues**:
-   - If you encounter OpenAI API rate limits, consider implementing a retry mechanism or reducing the number of concurrent requests
-   - Large documents may cause memory issues; consider adjusting the chunking parameters
-   - If the knowledge graph becomes too large, consider pruning less important entities and relationships
-
-## Contributing
-
-Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on how to contribute to SmolRAG.
-
-## License
-
-SmolRAG is licensed under the MIT License. See [LICENSE](LICENSE) for the full license text.

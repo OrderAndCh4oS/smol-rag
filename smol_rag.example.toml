@@ -1,0 +1,57 @@
+# Example model-agnostic SmolRAG v2 configuration
+# Usage: smol-rag --config smol_rag.toml ingest
+
+docs_dir = "examples/docs"
+
+[storage]
+db_path = "data/smol_rag.db"
+max_cache_entries = 10000
+log_level = "INFO"
+
+# Fast model: query routing, optional summaries, selective KG extraction
+[llm_fast]
+provider = "openai_compat"   # openai_compat | anthropic | google
+model = "gpt-5-nano"
+# base_url = "http://localhost:11434/v1"  # e.g. Ollama / vLLM / OpenRouter
+
+# Default answer synthesis model
+[llm_synthesis]
+provider = "anthropic"       # Mix & match providers freely!
+model = "claude-haiku-5-5"
+
+# Optional escalation model for complex multi-hop / cross-spec queries
+[llm_complex]
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+
+[embedding]
+provider = "openai_compat"   # openai_compat | google
+model = "text-embedding-3-small"
+# dimensions = 1536          # Optional; auto-detected if omitted
+batch_size = 64
+
+[reranker]
+provider = "none"            # none | llm | http
+# model = "rerank-2.5-lite"  # For provider = "http" (Cohere/Voyage/Jina/TEI compatible)
+# base_url = "https://api.voyageai.com/v1/rerank"
+# api_key_env = "VOYAGE_API_KEY"
+
+[ingestion]
+parent_max_tokens = 1600
+child_max_tokens = 350
+code_max_tokens = 500
+concurrency = 4
+kg_extraction_mode = "hybrid"  # deterministic | hybrid | full_llm
+contextual_summaries = false   # Set true to also generate LLM contextual prefaces
+max_openapi_ref_depth = 4
+
+[retrieval]
+vector_top_k = 20
+bm25_top_k = 20
+rerank_top_n = 8
+final_parent_top_k = 6
+min_vector_score = 0.20
+max_context_tokens = 6000
+max_openapi_hydration_tokens = 2500
+enable_query_cache = true
+language = "en"

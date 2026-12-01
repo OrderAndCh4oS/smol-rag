@@ -1,0 +1,191 @@
+openapi: 3.1.0
+info:
+  title: Acme Billing API
+  version: 2.1.0
+  description: >
+    REST API for managing customer invoices, line items, and billing categories.
+    All mutating endpoints support idempotent retries via the Idempotency-Key header.
+servers:
+  - url: https://api.acme-billing.example/v2
+    description: Production API
+tags:
+  - name: Invoices
+    description: Create, inspect, and void customer invoices.
+  - name: System
+    description: Health checks and operational endpoints.
+security:
+  - BearerAuth: []
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Service health check
+      tags: [System]
+      security: []
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+  /v2/invoices:
+    post:
+      operationId: createInvoice
+      summary: Create a new customer invoice
+      description: >
+        Creates a draft or finalized invoice for a customer. Supply an Idempotency-Key
+        header so safe retries on network failures or HTTP 429 rate limits never duplicate charges.
+      tags: [Invoices]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInvoiceRequest"
+      responses:
+        "201":
+          description: Invoice created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invoice"
+        "400":
+          description: Invalid payload or validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limit exceeded; retry after Retry-After header seconds
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RateLimitError"
+  /v2/invoices/{invoice_id}:
+    parameters:
+      - name: invoice_id
+        in: path
+        required: true
+        description: Unique invoice identifier (prefix inv_).
+        schema:
+          type: string
+    get:
+      operationId: getInvoice
+      summary: Retrieve an invoice by ID
+      tags: [Invoices]
+      responses:
+        "200":
+          description: Invoice record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invoice"
+        "404":
+          description: Invoice not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Pass your scoped API token via `Authorization: Bearer <token>`."
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated UUIDv4 preventing duplicate writes across retries (valid 24h).
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    CreateInvoiceRequest:
+      type: object
+      description: Payload required to create a new customer invoice.
+      required: [customer_id, currency, items]
+      properties:
+        customer_id:
+          type: string
+          description: Customer identifier (prefix cus_).
+        currency:
+          type: string
+          enum: [USD, EUR, GBP]
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LineItem"
+        category:
+          $ref: "#/components/schemas/CategoryNode"
+    LineItem:
+      type: object
+      description: Single billable line item on an invoice.
+      required: [sku, quantity, unit_amount_cents]
+      properties:
+        sku:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        unit_amount_cents:
+          type: integer
+          minimum: 0
+    CategoryNode:
+      type: object
+      description: Hierarchical billing category supporting recursive subcategories.
+      required: [code, label]
+      properties:
+        code:
+          type: string
+        label:
+          type: string
+        parent:
+          $ref: "#/components/schemas/CategoryNode"
+    Invoice:
+      type: object
+      description: Persisted invoice resource returned by the Billing API.
+      required: [id, customer_id, status, total_cents, items]
+      properties:
+        id:
+          type: string
+        customer_id:
+          type: string
+        status:
+          type: string
+          enum: [draft, open, paid, void]
+        total_cents:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LineItem"
+    ErrorResponse:
+      type: object
+      description: Standard API error envelope.
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string
+    RateLimitError:
+      description: Extended error returned on HTTP 429 responses.
+      allOf:
+        - $ref: "#/components/schemas/ErrorResponse"
+        - type: object
+          required: [retry_after_seconds]
+          properties:
+            retry_after_seconds:
+              type: integer

@@ -1,131 +1,108 @@
-### SmolRAG Overview
+# SmolRAG v2
 
-SmolRAG is a lightweight retrieval‑augmented generation system inspired by LightRAG, focused on fast, up‑to‑date querying of your own documents.
+**SmolRAG** is a lightweight, **model-agnostic** Hybrid + Knowledge Graph RAG system engineered specifically for **technical Markdown documentation with long code blocks** and **OpenAPI specifications** where surrounding context is critical.
 
-Documents are split into ~2,000‑character overlapping chunks that preserve Markdown code blocks. Long paragraphs are shortened at sentence boundaries so words never split. Each chunk is summarised to raise context quality before being embedded in NanoVectorDB, and its entities and relationships are stored in a local NetworkX knowledge graph for structured querying.
+No external vector database, graph database, or heavy framework required — everything persists inside a **single embedded SQLite database** (WAL mode + FTS5 BM25 + float32 vectors + materialized KG + bounded LRU cache) with an in-memory NetworkX graph for fast Personalized PageRank traversal.
 
-Change detection is automatic. Every file’s full content is hashed. If the path already exists but the hash changes, the old embeddings and graph entries are deleted and the new content is re-ingested, so answers always reflect the latest versions of the documents.
+---
 
-## Docs
+## What's New in v2
 
-For setup instructions and general guidance, please refer to [SmolRAG Docs](DOCS.md).
+- **Model-Agnostic by Design:** Mix and match providers per role (`llm_fast`, `llm_synthesis`, `llm_complex`, `embedding`, `reranker`) via `smol_rag.toml` or `.env`:
+  - **`openai_compat`** (built-in): OpenAI (`gpt-5-nano`, `gpt-5-mini`), Ollama, vLLM, LM Studio, OpenRouter, DeepSeek
+  - **`anthropic`** (built-in): Claude Haiku / Sonnet / Opus with prompt caching & tool-based structured outputs
+  - **`google`** (built-in): Gemini Flash / Flash-Lite / Pro & Gemini Embeddings with native `RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT` task types
+  - **Rerankers:** `none`, model-agnostic `llm` reranker, or `http` (Voyage, Cohere, Jina, TEI compatible)
+- **Markdown AST + `cAST` Code Chunking + Parent–Child Retrieval:**
+  - Parses Markdown via CommonMark AST (`markdown-it-py`) preserving full heading breadcrumbs (`Doc > H1 > H2 > H3`) and keeping explanatory prose bound to its code blocks.
+  - Splits oversized code blocks structurally (Tree-sitter when `[ast]` extra is installed, Python `ast` / JSON-YAML key boundaries / declaration fallback built-in) while **carrying forward imports and enclosing class/function signatures**.
+  - Indexes contextualized Child chunks in **both Dense Vectors and SQLite FTS5 BM25**, then hydrates complete unbroken **Parent sections** for synthesis.
+- **Deterministic OpenAPI 3.0 / 3.1 & Swagger 2.0 → Typed Knowledge Graph:**
+  - Parses specs directly into typed `Spec`, `Tag`, `SecurityScheme`, `Operation`, and `Schema` nodes with cycle-safe `$ref` edges and inherited `servers`/`security`—at **zero LLM indexing cost**.
+  - At query time, deterministically traverses `Operation → Auth / Request / Response → Transitive $ref Schemas` and pulls in **cross-linked Markdown guides/code examples** automatically.
+- **HippoRAG 2 Dual-Node PPR + PathRAG Pruning + Adaptive Routing:**
+  - Stores both sections and entities/operations in one graph, blends semantic similarity with Personalized PageRank, prunes noisy neighborhoods into crisp paths, and routes simple lookups straight to fast hybrid search (`vector`) while reserving KG/hydration for complex queries.
+- **Single ACID SQLite Store & True Incremental Sync:**
+  - Tracks portable relative paths; automatically handles file **adds, updates, and deletions** with exact contribution-based KG rematerialization (no stale descriptions, no weight drift, no orphaned nodes).
+  - Fingerprints `(embedding_model_id, dimensions)` so switching embedding models fails fast instead of silently returning garbage.
 
-### Example RAG Documentation
+---
 
-Additional AI-generated documentation for SmolRag can be found in `app/input_docs`, they've been ingested into SmolRag for to demo purposes. 
+## Quickstart
 
-If you want to learn more about SmolRAG's abilities and internal workings, you can run it and ask some questions. 
+### 1. Install
 
-The docs provide detailed information about SmolRAG's architecture, features, and implementation details, including:
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
 
-- Project overview
-- Document ingestion process
-- Excerpt embeddings
-- Similarity search functionality
-- Knowledge graph implementation
-- Query types and usage
-- Implementation details
-- Usage examples
-- API documentation
-- Configuration options
-- Performance considerations
-- Troubleshooting guide
+# Optional: multi-language Tree-sitter cAST splitting
+# pip install -e ".[ast,dev]"
+```
 
+### 2. Configure
 
-## Features
+Copy `.env.example` to `.env` (or copy `smol_rag.example.toml` to `smol_rag.toml` for multi-provider role routing):
 
-### Document Ingestion & Update Handling
+```bash
+cp .env.example .env
+# Edit .env and add OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY
+```
 
-Each document is split into overlapping chunks (approximately 2000 characters) using our
-`preserve_markdown_code_excerpts` function, which is optimised for code documentation by keeping code blocks intact.
+### 3. Ingest & Query via CLI
 
-- Markdown code blocks are preserved in their entirety, ensuring code examples remain functional and readable.
-- Text is then segmented into paragraphs and, if necessary, further divided into sentences at whitespace boundaries to
-  avoid splitting words.
-- Each excerpt is then individually summarised with the whole document provided as context; the summary preserves
-  details about where the excerpt fits in.
-- Documents are embedded and checked for updates using hash-based deduplication. Each document is tracked using a
-  combination of its file path and a hash of its content. If a file path already exists but the hash has changed,
-  SmolRAG automatically removes the old version and re-ingests the updated content to ensure that queries reflect the
-  most recent state of your source materials without unnecessary reprocessing.
-- The ingestion process is fully asynchronous, using asyncio and gather for parallel processing. This significantly
-  improves data ingestion speed by processing multiple documents, generating embeddings, and extracting entities
-  concurrently. Both the key-value store (JsonKvStore) and vector store (NanoVectorStore) operations are completely
-  asynchronous, with all methods implemented using async/await patterns. This fully asynchronous approach optimizes the
-  entire document ingestion pipeline, providing significant performance improvements especially for large document
-  collections.
+```bash
+# Incrementally ingest Markdown & OpenAPI docs from examples/docs/
+smol-rag ingest
 
-### Query Types
+# Ask a question (adaptive routing + inline citations)
+smol-rag query "How do I call POST /v2/invoices safely with 429 retries?"
 
-SmolRAG supports multiple query methods that leverage both semantic embeddings and a structured knowledge graph (KG).
-These methods are designed to balance accuracy, flexibility, and reasoning depth depending on the type of user query.
+# Force a specific mode: auto | vector | openapi | local_kg | global_kg | hybrid_kg | mix
+smol-rag query "What fields are in CreateInvoiceRequest?" --mode openapi
 
-#### 1. **Vector Search Query** (`query`)
+# Inspect index stats, export GraphML, or create an atomic SQLite snapshot
+smol-rag stats
+smol-rag export-graph data/kg.graphml
+smol-rag snapshot data/smol_rag_snapshot.db
 
-This method uses pure semantic similarity:
+# Run the FastAPI server
+smol-rag serve --port 8000
+```
 
-- The query is embedded into a vector using the OpenAI embedding API.
-- The embedding is compared against excerpt embeddings in the vector DB.
-- Top-k excerpts are selected and their summaries are retrieved.
-- These excerpts and summaries form the context for a prompt to the LLM.
+### 4. Python SDK
 
-Use this when:
+```python
+import asyncio
+from smol_rag import Settings, SmolRag
 
-- You want quick results.
-- The question is directly answerable from document content.
-- You don’t need deeper relational understanding.
+async def main() -> None:
+    settings = Settings.load("smol_rag.example.toml")
+    async with SmolRag(settings) as rag:
+        stats = await rag.ingest()
+        print("Ingested:", stats)
 
-#### 2. **Local Knowledge Graph Query** (`local_kg_query`)
+        result = await rag.query(
+            "How do I authenticate and handle RateLimitError on POST /v2/invoices?",
+            mode="auto",
+        )
+        print(result.answer)
+        for cite in result.citations:
+            print(f"- {cite.source_path} § {cite.section_path} ({cite.score:.3f})")
 
-This method focuses on **low-level keywords** from the query:
+asyncio.run(main())
+```
 
-- Embeds keywords to search for relevant entities in the KG.
-- Ranks entities by graph degree and relevance.
-- Extracts connected relationships and associated excerpts.
-- Provides structured CSV context about entities, relationships, and text.
+---
 
-Use this when:
+## Documentation & Tests
 
-- You care about **fine-grained entity-level** information.
-- You need a graph-aware answer that highlights links between terms.
+- Detailed architecture, configuration, API reference, and evaluation guide: [DOCS.md](DOCS.md)
+- Example API requests: [requests.http](requests.http)
+- Run tests & linter:
 
-#### 3. **Global Knowledge Graph Query** (`global_kg_query`)
-
-This focuses on **high-level keywords**:
-
-- Embeds and matches keywords with relationships in the KG.
-- Retrieves top-ranked relationships based on weight and connectivity.
-- Extracts linked entities and supporting excerpts.
-
-Use this when:
-
-- You're looking for a **bird’s-eye view** of topic interconnections.
-- You want to reason about high-level concepts or broad themes.
-
-#### 4. **Hybrid Knowledge Graph Query** (`hybrid_kg_query`)
-
-A combination of **both low-level and high-level** keyword approaches:
-
-- Combines local and global KG query outputs.
-- Selects top entities, relationships, and excerpts.
-- Presents them together to the LLM.
-
-Use this when:
-
-- You want the **best of both KG worlds**: precision + abstraction.
-- You have a query that blends specific terms with general topics.
-
-#### 5. **Mix Query** (`mix_query`)
-
-This is the most comprehensive query type:
-
-- Combines both **semantic search** (via vector embeddings) and **KG-based reasoning**.
-- Retrieves relevant excerpts via vector search.
-- Merges this with KG data from the hybrid KG query.
-- Constructs a combined context for the LLM.
-
-Use this when:
-
-- You want **maximum context and coverage**.
-- You have a complex query that benefits from both literal excerpts and conceptual links.
-
+```bash
+pytest
+ruff check src tests
+```
