@@ -1,51 +1,63 @@
-### Standard Vector Search Query
-# Uses pure semantic similarity to find relevant excerpts
+### Health Check & Index Stats
+GET http://localhost:8000/health
+
+### List Indexed Documents
+GET http://localhost:8000/documents
+
+### Trigger Incremental Document Sync
+POST http://localhost:8000/ingest
+
+### Auto-Routed Query (Recommended Default)
+POST http://localhost:8000/query
+Content-Type: application/json
+
+{
+  "text": "How do I create an invoice with Idempotency-Key and retry HTTP 429 errors?",
+  "query_type": "auto",
+  "include_sources": true
+}
+
+### Hybrid Vector + BM25 Query
 POST http://localhost:8000/query
 Content-Type: application/json
 
 {
   "text": "What is SmolRAG?",
-  "query_type": "standard"
+  "query_type": "vector"
 }
 
-### Local Knowledge Graph Query
-# Focuses on low-level keywords from the query
+### OpenAPI Spec Discovery + Deterministic $ref Hydration
 POST http://localhost:8000/query
 Content-Type: application/json
 
 {
-  "text": "How are entities are related to document chunking?",
+  "text": "What fields are required in POST /v2/invoices and what does HTTP 429 return?",
+  "query_type": "openapi"
+}
+
+### Local Knowledge Graph Query (Dual-Node PPR + Path Pruning)
+POST http://localhost:8000/query
+Content-Type: application/json
+
+{
+  "text": "How are entities related to document chunking?",
   "query_type": "local_kg"
 }
 
-### Global Knowledge Graph Query
-# Focuses on high-level keywords from the query
-POST http://localhost:8000/query
-Content-Type: application/json
-
-{
-  "text": "How are different components connected?",
-  "query_type": "global_kg"
-}
-
 ### Hybrid Knowledge Graph Query
-# Combines local and global KG query approaches
 POST http://localhost:8000/query
 Content-Type: application/json
 
 {
-  "text": "What is the relationship between embeddings and queries?",
+  "text": "How do the ingestion pipeline, vector search, and knowledge graph connect?",
   "query_type": "hybrid_kg"
 }
 
-### Mix Query
-# Most comprehensive, combines vector search and KG reasoning
+### Mix Query (Hybrid Search + KG + OpenAPI Hydration)
 POST http://localhost:8000/query
 Content-Type: application/json
 
 {
-  "text": "How does SmolRAG process and retrieve information?",
+  "text": "Show how to authenticate, call POST /v2/invoices, and handle RateLimitError retries in Python.",
   "query_type": "mix"
 }
-
-###

@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=69.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smol-rag"
+version = "2.0.0"
+description = "Model-agnostic lightweight Hybrid + Knowledge Graph RAG optimized for Markdown code docs and OpenAPI specs."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0,<1.0",
+    "httpx>=0.28.0,<1.0",
+    "markdown-it-py>=3.0.0,<4.0",
+    "networkx>=3.4.0,<4.0",
+    "numpy>=1.26.0,<3.0",
+    "openai>=1.65.0,<3.0",
+    "pydantic>=2.10.0,<3.0",
+    "pydantic-settings>=2.7.0,<3.0",
+    "python-dotenv>=1.0.1,<2.0",
+    "pyyaml>=6.0.2,<7.0",
+    "tiktoken>=0.9.0,<1.0",
+    "uvicorn>=0.34.0,<1.0",
+]
+
+[project.optional-dependencies]
+ast = [
+    "tree-sitter>=0.23.0",
+    "tree-sitter-language-pack>=0.6.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "ruff>=0.9.0",
+]
+
+[project.scripts]
+smol-rag = "smol_rag.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+python_files = ["test_*.py"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = ["-v", "--tb=short", "--strict-markers"]
+markers = [
+    "integration: end-to-end integration tests",
+    "slow: slower tests",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]

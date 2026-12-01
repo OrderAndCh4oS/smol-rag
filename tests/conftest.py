@@ -1,205 +1,209 @@
-import asyncio
-import os
-import tempfile
-import shutil
+from __future__ import annotations
+
+import hashlib
+import math
+import re
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any, TypeVar
 
 import pytest
-import numpy as np
+from pydantic import BaseModel
 
-from app.graph_store import NetworkXGraphStore
-from app.kv_store import JsonKvStore
-from app.vector_store import NanoVectorStore
+from smol_rag.config import IngestionConfig, RetrievalConfig, Settings, StorageConfig
+from smol_rag.models import TokenUsage
+from smol_rag.providers import (
+    CachedChatProvider,
+    CachedEmbeddingProvider,
+    NoOpReranker,
+    ProviderRegistry,
+)
+from smol_rag.providers.base import ChatMessage, ChatResponse
+from smol_rag.rag import SmolRag
+from smol_rag.storage.sqlite_store import SqliteStore
 
-
-@pytest.fixture
-def temp_dir():
-    """Create a temporary directory for test files."""
-    temp_dir = tempfile.mkdtemp()
-    yield temp_dir
-    shutil.rmtree(temp_dir, ignore_errors=True)
-
-
-@pytest.fixture
-def temp_graph_path(temp_dir):
-    """Provide a temporary path for graph storage."""
-    return os.path.join(temp_dir, "test_graph.graphml")
+T = TypeVar("T", bound=BaseModel)
 
 
-@pytest.fixture
-def temp_kv_path(temp_dir):
-    """Provide a temporary path for KV storage."""
-    return os.path.join(temp_dir, "test_kv.json")
+class DeterministicEmbeddingProvider:
+    """Fast, offline bag-of-tokens hash embedder with real lexical cosine similarity."""
+
+    def __init__(self, model_id: str = "fake:embed-64", dimensions: int = 64) -> None:
+        self.model_id = model_id
+        self.dimensions: int | None = dimensions
+        self.query_calls: list[str] = []
+        self.doc_calls: list[list[str]] = []
+
+    def _encode(self, text: str) -> list[float]:
+        dim = self.dimensions or 64
+        vec = [0.0] * dim
+        tokens = re.findall(r"[A-Za-z0-9_/-]{2,}", text.lower())
+        if not tokens:
+            vec[0] = 1.0
+            return vec
+        for tok in tokens:
+            digest = hashlib.sha256(tok.encode("utf-8")).digest()
+            idx = int.from_bytes(digest[:2], "big") % dim
+            sign = 1.0 if (digest[2] & 1) == 0 else -1.0
+            vec[idx] += sign
+        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+        return [v / norm for v in vec]
+
+    async def embed_query(self, text: str) -> list[float]:
+        self.query_calls.append(text)
+        return self._encode(text)
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.doc_calls.append(list(texts))
+        return [self._encode(t) for t in texts]
+
+    async def embed_document_groups(self, groups: list[list[str]]) -> list[list[list[float]]]:
+        return [[self._encode(t) for t in g] for g in groups]
+
+    async def aclose(self) -> None:
+        return None
 
 
-@pytest.fixture
-def temp_vector_db_path(temp_dir):
-    """Provide a temporary path for vector DB storage."""
-    return os.path.join(temp_dir, "test_vectors")
+class FakeChatProvider:
+    """Deterministic async ChatProvider supporting both free-text and Pydantic structured outputs."""
 
+    def __init__(
+        self,
+        model_id: str = "fake:chat",
+        *,
+        reply_fn: Any = None,
+        structured_map: dict[str, Any] | None = None,
+    ) -> None:
+        self.model_id = model_id
+        self.reply_fn = reply_fn
+        self.structured_map = structured_map or {}
+        self.complete_calls: list[list[ChatMessage]] = []
+        self.structured_calls: list[tuple[str, list[ChatMessage]]] = []
 
-@pytest.fixture
-def graph_store(temp_graph_path):
-    """Create a NetworkXGraphStore instance for testing."""
-    store = NetworkXGraphStore(temp_graph_path)
-    # Loads automatically in __init__
-    yield store
+    async def complete(
+        self,
+        messages: list[ChatMessage],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        use_cache: bool = True,
+    ) -> ChatResponse:
+        del temperature, max_tokens, use_cache
+        self.complete_calls.append(messages)
+        if self.reply_fn is not None:
+            content = self.reply_fn(messages)
+        else:
+            user_msg = messages[-1].content if messages else ""
+            sys_msg = messages[0].content if messages and messages[0].role == "system" else ""
+            content = f"Answer to '{user_msg}' (context_len={len(sys_msg)})"
+        return ChatResponse(
+            content=content,
+            usage=TokenUsage(input_tokens=50, output_tokens=20),
+            model_id=self.model_id,
+        )
 
+    async def complete_structured(
+        self,
+        messages: list[ChatMessage],
+        schema: type[T],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        use_cache: bool = True,
+    ) -> tuple[T, TokenUsage]:
+        del temperature, max_tokens, use_cache
+        self.structured_calls.append((schema.__name__, messages))
+        usage = TokenUsage(input_tokens=30, output_tokens=15)
+        if schema.__name__ in self.structured_map:
+            handler = self.structured_map[schema.__name__]
+            value = handler(messages) if callable(handler) else handler
+            return schema.model_validate(value), usage
+        if schema.__name__ == "_QueryKeywords":
+            q = messages[-1].content if messages else ""
+            words = [w for w in re.findall(r"[A-Za-z0-9_/-]{3,}", q)][:5]
+            return schema.model_validate({"high_level_keywords": words[:3], "low_level_keywords": words}), usage
+        if schema.__name__ == "ExtractedGraph":
+            return (
+                schema.model_validate(
+                    {
+                        "entities": [
+                            {
+                                "name": "SmolRAG",
+                                "category": "component",
+                                "description": "Lightweight hybrid RAG engine.",
+                            },
+                            {
+                                "name": "SQLite",
+                                "category": "component",
+                                "description": "Embedded transactional store with FTS5.",
+                            },
+                        ],
+                        "relationships": [
+                            {
+                                "source": "SmolRAG",
+                                "target": "SQLite",
+                                "relation_type": "USES",
+                                "description": "SmolRAG persists vectors, FTS5, and KG data in SQLite.",
+                                "keywords": ["storage", "persistence"],
+                                "weight": 2.0,
+                            }
+                        ],
+                    }
+                ),
+                usage,
+            )
+        if schema.__name__ == "_JudgeVerdict":
+            return schema.model_validate({"accurate": True, "reason": "Matches reference."}), usage
+        return schema.model_validate({}), usage
 
-@pytest.fixture
-def kv_store(temp_kv_path):
-    """Create a JsonKvStore instance for testing."""
-    store = JsonKvStore(temp_kv_path)
-    # Loads automatically in __init__
-    yield store
-
-
-@pytest.fixture
-def vector_store(temp_vector_db_path):
-    """Create a NanoVectorStore instance for testing."""
-    store = NanoVectorStore(temp_vector_db_path, dimensions=1536)
-    yield store
-
-
-@pytest.fixture
-def mock_openai_llm():
-    """Mock OpenAI LLM for testing without API calls."""
-    mock_llm = MagicMock()
-
-    # Mock embedding generation (plural - for batches)
-    async def mock_get_embeddings(texts):
-        return [np.random.rand(1536).tolist() for _ in texts]
-
-    # Mock embedding generation (singular - for single text)
-    async def mock_get_embedding(text):
-        return np.random.rand(1536).tolist()
-
-    # Mock completion
-    async def mock_get_completion(text, **kwargs):
-        return "Mock completion response"
-
-    mock_llm.get_embeddings = AsyncMock(side_effect=mock_get_embeddings)
-    mock_llm.get_embedding = AsyncMock(side_effect=mock_get_embedding)
-    mock_llm.get_completion = AsyncMock(side_effect=mock_get_completion)
-
-    return mock_llm
-
-
-@pytest.fixture
-def sample_entities():
-    """Provide sample entity data for testing."""
-    return [
-        {
-            "entity_name": "Python",
-            "entity_type": "Programming Language",
-            "description": "A high-level programming language",
-            "source_id": "doc1"
-        },
-        {
-            "entity_name": "JavaScript",
-            "entity_type": "Programming Language",
-            "description": "A scripting language for web development",
-            "source_id": "doc1"
-        },
-        {
-            "entity_name": "FastAPI",
-            "entity_type": "Framework",
-            "description": "A modern web framework for Python",
-            "source_id": "doc2"
-        }
-    ]
-
-
-@pytest.fixture
-def sample_relationships():
-    """Provide sample relationship data for testing."""
-    return [
-        {
-            "source": "FastAPI",
-            "target": "Python",
-            "description": "FastAPI is built with Python",
-            "keywords": "framework, built-with",
-            "weight": 1.0,
-            "source_id": "doc2"
-        },
-        {
-            "source": "Python",
-            "target": "JavaScript",
-            "description": "Both are popular programming languages",
-            "keywords": "comparison, alternatives",
-            "weight": 0.5,
-            "source_id": "doc1"
-        }
-    ]
-
-
-@pytest.fixture
-def sample_document_content():
-    """Provide sample document content for testing."""
-    return """# Python Programming
-
-Python is a high-level, interpreted programming language known for its simplicity and readability.
-
-## Features
-- Easy to learn syntax
-- Extensive standard library
-- Large ecosystem of third-party packages
-
-## Popular Frameworks
-FastAPI is a modern web framework built with Python that enables building APIs quickly.
-
-## Code Example
-```python
-def hello_world():
-    print("Hello, World!")
-```
-"""
-
-
-@pytest.fixture
-def sample_excerpts():
-    """Provide sample excerpts for testing."""
-    return [
-        "Python is a high-level programming language.",
-        "FastAPI is a modern web framework for Python.",
-        "JavaScript is used for web development.",
-        "Both Python and JavaScript are popular languages."
-    ]
+    async def aclose(self) -> None:
+        return None
 
 
 @pytest.fixture
-def large_entity_set():
-    """Generate a large set of entities for performance testing."""
-    entities = []
-    for i in range(1000):
-        entities.append({
-            "entity_name": f"Entity_{i}",
-            "entity_type": f"Type_{i % 10}",
-            "description": f"Description for entity {i} " * 10,  # Make descriptions longer
-            "source_id": f"doc_{i % 100}"
-        })
-    return entities
+def make_rag(tmp_path: Path):
+    """Factory creating completely isolated SmolRag instances backed by tmp_path."""
+    created: list[SmolRag] = []
 
+    def _factory(
+        *,
+        kg_extraction_mode: str = "deterministic",
+        docs_dir: Path | None = None,
+        fast_chat: FakeChatProvider | None = None,
+        synth_chat: FakeChatProvider | None = None,
+        embedder: DeterministicEmbeddingProvider | None = None,
+        enable_cache: bool = True,
+        min_vector_score: float = 0.05,
+    ) -> SmolRag:
+        db_path = tmp_path / f"smol_{len(created)}.db"
+        d_dir = docs_dir or (tmp_path / f"docs_{len(created)}")
+        d_dir.mkdir(parents=True, exist_ok=True)
 
-@pytest.fixture
-def performance_timer():
-    """Helper fixture to measure execution time."""
-    class Timer:
-        def __init__(self):
-            self.start_time = None
-            self.end_time = None
+        settings = Settings(
+            docs_dir=d_dir,
+            ingestion=IngestionConfig(kg_extraction_mode=kg_extraction_mode),  # type: ignore[arg-type]
+            retrieval=RetrievalConfig(
+                enable_query_cache=enable_cache,
+                min_vector_score=min_vector_score,
+            ),
+            storage=StorageConfig(db_path=db_path, log_level="WARNING"),
+        )
+        store = SqliteStore(db_path, max_cache_entries=settings.storage.max_cache_entries)
+        raw_fast = fast_chat or FakeChatProvider("fake:fast")
+        raw_synth = synth_chat or FakeChatProvider("fake:synth")
+        raw_emb = embedder or DeterministicEmbeddingProvider()
 
-        def start(self):
-            self.start_time = asyncio.get_event_loop().time()
+        providers = ProviderRegistry(
+            fast=CachedChatProvider(raw_fast, store) if enable_cache else raw_fast,
+            synthesis=CachedChatProvider(raw_synth, store) if enable_cache else raw_synth,
+            complex=CachedChatProvider(raw_synth, store) if enable_cache else raw_synth,
+            embedding=CachedEmbeddingProvider(raw_emb, store) if enable_cache else raw_emb,
+            reranker=NoOpReranker(),
+        )
+        rag = SmolRag(settings, store=store, providers=providers)
+        created.append(rag)
+        return rag
 
-        def stop(self):
-            self.end_time = asyncio.get_event_loop().time()
+    yield _factory
 
-        @property
-        def elapsed(self):
-            if self.start_time and self.end_time:
-                return self.end_time - self.start_time
-            return None
-
-    return Timer()
+    for rag in created:
+        rag.store._conn.close()

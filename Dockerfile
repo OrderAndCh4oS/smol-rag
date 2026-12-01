@@ -1,18 +1,23 @@
-FROM python:3.12-slim-bullseye
+FROM python:3.12-slim-bookworm
 
-# Set the working directory.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
 WORKDIR /app
 
-# Copy requirements and install dependencies.
-COPY requirements.txt requirements.txt
-RUN pip install --upgrade pip && pip install -r requirements.txt
+RUN useradd --create-home --shell /bin/bash appuser
 
-# Copy only the api and app directories.
-COPY api/ api/
-COPY app/ app/
+COPY pyproject.toml LICENSE README.md ./
+COPY src/ src/
+COPY examples/docs/ examples/docs/
 
-# Expose port 8000 for the API.
+RUN pip install --upgrade pip && pip install . \
+    && mkdir -p /app/data \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
 EXPOSE 8000
 
-# Run the FastAPI app with uvicorn.
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "smol_rag.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
